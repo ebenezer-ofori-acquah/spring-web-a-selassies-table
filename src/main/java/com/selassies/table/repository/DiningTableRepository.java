@@ -1,8 +1,8 @@
 package com.selassies.table.repository;
 
-import com.selassies.table.dto.TableResponse;
 import com.selassies.table.exception.NotFoundException;
 import com.selassies.table.model.DiningTable;
+import com.selassies.table.model.TableSnapshot;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Optional;
 
 @Repository
-public class DiningTableRepository {
+public class DiningTableRepository implements IdempotencyStore<TableSnapshot> {
 
     private static final RowMapper<DiningTable> TABLE_ROW_MAPPER = (rs, rowNum) ->
             new DiningTable(
@@ -22,15 +22,14 @@ public class DiningTableRepository {
                     rs.getInt("seats"),
                     rs.getString("area"));
 
-    private static final RowMapper<TableIdempotencyRecord> IDEMPOTENCY_ROW_MAPPER = (rs, rowNum) ->
-            new TableIdempotencyRecord(
+    private static final RowMapper<StoredResult<TableSnapshot>> IDEMPOTENCY_ROW_MAPPER = (rs, rowNum) ->
+            new StoredResult<>(
                     rs.getString("request_fingerprint"),
-                    new TableResponse(
-                            rs.getLong("response_id"),
+                    new TableSnapshot(
+                            rs.getLong("table_id"),
                             rs.getString("response_label"),
                             rs.getInt("response_seats"),
-                            rs.getString("response_area")),
-                    rs.getString("location"));
+                            rs.getString("response_area")));
 
     private final JdbcTemplate jdbc;
 
@@ -65,6 +64,14 @@ public class DiningTableRepository {
                 """, TABLE_ROW_MAPPER, partySize, date, time);
     }
 
+    public int maximumActiveCapacity() {
+        return jdbc.queryForObject("""
+                SELECT COALESCE(MAX(seats), 0)
+                FROM dining_tables
+                WHERE retired_at IS NULL
+                """, Integer.class);
+    }
+
     public Optional<DiningTable> findById(Long id) {
         return jdbc.query("""
                 SELECT id, label, seats, area
@@ -95,20 +102,19 @@ public class DiningTableRepository {
         return Boolean.TRUE.equals(exists);
     }
 
+    @Override
     public void lockIdempotencyKey(String key) {
-        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
-                statement -> statement.setString(1, "tables:create:" + key),
-                resultSet -> { });
+        IdempotencyLock.acquire(jdbc, IdempotencyLock.TABLE_CREATE_NAMESPACE, key);
     }
 
-    public Optional<TableIdempotencyRecord> findIdempotencyRecord(String key) {
+    @Override
+    public Optional<StoredResult<TableSnapshot>> findIdempotencyRecord(String key) {
         return jdbc.query("""
                 SELECT request_fingerprint,
-                       (response_body ->> 'id')::bigint AS response_id,
-                       response_body ->> 'label' AS response_label,
-                       (response_body ->> 'seats')::integer AS response_seats,
-                       response_body ->> 'area' AS response_area,
-                       location
+                       table_id,
+                       response_label,
+                       response_seats,
+                       response_area
                 FROM table_idempotency_records
                 WHERE idempotency_key = ?
                 """, IDEMPOTENCY_ROW_MAPPER, key).stream().findFirst();
@@ -143,26 +149,19 @@ public class DiningTableRepository {
                 """, id);
     }
 
-    public void saveIdempotencyRecord(String key, String fingerprint,
-                                      TableResponse response, String location) {
+    @Override
+    public void saveIdempotencyRecord(String key, String fingerprint, TableSnapshot snapshot) {
         jdbc.update("""
                 INSERT INTO table_idempotency_records
                     (idempotency_key, request_fingerprint, table_id,
-                     response_status, response_body, location)
-                VALUES (?, ?, ?, 201, jsonb_build_object(
-                    'id', ?, 'label', ?, 'seats', ?, 'area', ?
-                ), ?)
+                     response_label, response_seats, response_area)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 key,
                 fingerprint,
-                response.id(),
-                response.id(),
-                response.label(),
-                response.seats(),
-                response.area(),
-                location);
-    }
-
-    public record TableIdempotencyRecord(String requestFingerprint, TableResponse response, String location) {
+                snapshot.id(),
+                snapshot.label(),
+                snapshot.seats(),
+                snapshot.area());
     }
 }

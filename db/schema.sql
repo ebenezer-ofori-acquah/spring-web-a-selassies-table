@@ -45,23 +45,26 @@ CREATE INDEX IF NOT EXISTS ix_reservation_history_reservation
     ON reservation_history (reservation_id, id);
 
 CREATE TABLE IF NOT EXISTS idempotency_records (
-    idempotency_key     VARCHAR(255) PRIMARY KEY,
-    request_fingerprint CHAR(64) NOT NULL,
-    reservation_id      BIGINT NOT NULL REFERENCES reservations (id) ON DELETE RESTRICT,
-    response_status     SMALLINT NOT NULL CHECK (response_status = 201),
-    response_body       JSONB NOT NULL,
-    location            TEXT NOT NULL,
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    idempotency_key       VARCHAR(255) PRIMARY KEY,
+    request_fingerprint   CHAR(64) NOT NULL,
+    reservation_id        BIGINT NOT NULL REFERENCES reservations (id) ON DELETE RESTRICT,
+    response_table_id     BIGINT NOT NULL,
+    response_date         DATE NOT NULL,
+    response_time         TIME WITHOUT TIME ZONE NOT NULL,
+    response_party_size   INTEGER NOT NULL,
+    response_guest_name   VARCHAR(200) NOT NULL,
+    response_phone        VARCHAR(50) NOT NULL,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS table_idempotency_records (
-    idempotency_key     VARCHAR(255) PRIMARY KEY,
-    request_fingerprint CHAR(64) NOT NULL,
-    table_id            BIGINT NOT NULL REFERENCES dining_tables (id) ON DELETE RESTRICT,
-    response_status     SMALLINT NOT NULL CHECK (response_status = 201),
-    response_body       JSONB NOT NULL,
-    location            TEXT NOT NULL,
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    idempotency_key       VARCHAR(255) PRIMARY KEY,
+    request_fingerprint   CHAR(64) NOT NULL,
+    table_id               BIGINT NOT NULL REFERENCES dining_tables (id) ON DELETE RESTRICT,
+    response_label         VARCHAR(100) NOT NULL,
+    response_seats         INTEGER NOT NULL,
+    response_area          VARCHAR(100) NOT NULL,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 INSERT INTO dining_tables (id, label, seats, area)

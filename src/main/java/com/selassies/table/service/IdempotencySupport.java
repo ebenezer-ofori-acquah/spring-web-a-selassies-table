@@ -3,6 +3,8 @@ package com.selassies.table.service;
 import com.selassies.table.exception.InvalidRequestException;
 import com.selassies.table.dto.ReservationRequest;
 import com.selassies.table.dto.TableRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -12,6 +14,8 @@ import java.util.HexFormat;
 import java.util.Map;
 
 final class IdempotencySupport {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(IdempotencySupport.class);
 
     private IdempotencySupport() {
     }
@@ -54,6 +58,7 @@ final class IdempotencySupport {
             }
             return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException ex) {
+            LOGGER.error("SHA-256 is unavailable; idempotency request fingerprinting failed", ex);
             throw new IllegalStateException("Could not fingerprint request", ex);
         }
     }

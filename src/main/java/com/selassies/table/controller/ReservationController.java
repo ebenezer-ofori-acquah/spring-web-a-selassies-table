@@ -76,10 +76,10 @@ public class ReservationController {
                     schema = @Schema(type = "string", maxLength = 255))
             @RequestHeader(value = "Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody ReservationRequest request) {
-        ReservationService.ReservationCreation created = service.create(request, idempotencyKey);
+        ReservationResponse created = service.create(request, idempotencyKey);
         URI location = ServletUriComponentsBuilder.fromCurrentRequest()
-                .path("/{id}").buildAndExpand(created.response().id()).toUri();
-        return ResponseEntity.created(location).body(created.response());
+                .path("/{id}").buildAndExpand(created.id()).toUri();
+        return ResponseEntity.created(location).body(created);
     }
 
     @PutMapping("/{id}")
