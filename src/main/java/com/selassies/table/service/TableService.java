@@ -5,6 +5,7 @@ import com.selassies.table.dto.TableResponse;
 import com.selassies.table.exception.ConflictException;
 import com.selassies.table.exception.NotFoundException;
 import com.selassies.table.model.DiningTable;
+import com.selassies.table.model.TableSnapshot;
 import com.selassies.table.repository.DiningTableRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,38 +18,39 @@ import java.util.List;
 public class TableService {
 
     private final DiningTableRepository tables;
+    private final IdempotencyService idempotency;
 
-    public TableService(DiningTableRepository tables) {
+    public TableService(DiningTableRepository tables, IdempotencyService idempotency) {
         this.tables = tables;
+        this.idempotency = idempotency;
     }
 
     public List<TableResponse> list() { return tables.findAll().stream().map(TableService::toResponse).toList(); }
 
     public List<TableResponse> available(LocalDate date, LocalTime time, int partySize) {
+        if (partySize > tables.maximumActiveCapacity()) {
+            return List.of();
+        }
         return tables.findAvailable(date, time, partySize).stream().map(TableService::toResponse).toList();
     }
 
     public TableResponse get(Long id) { return toResponse(find(id)); }
 
     @Transactional
-    public TableCreation create(TableRequest request, String idempotencyKey) {
-        IdempotencySupport.validateKey(idempotencyKey);
-        tables.lockIdempotencyKey(idempotencyKey);
-        var previous = tables.findIdempotencyRecord(idempotencyKey);
+    public TableResponse create(TableRequest request, String idempotencyKey) {
+        String fingerprint = IdempotencySupport.fingerprint(request);
+        var previous = idempotency.replay(idempotencyKey, fingerprint, tables);
         if (previous.isPresent()) {
-            String fingerprint = IdempotencySupport.fingerprint(request);
-            if (!previous.get().requestFingerprint().equals(fingerprint)) {
-                throw new ConflictException("Idempotency-Key was already used with a different request");
-            }
-            return new TableCreation(previous.get().response());
+            return toResponse(previous.get());
         }
 
         TableResponse response = toResponse(
                 tables.save(new DiningTable(null, request.label(), request.seats(), request.area())));
-        tables.saveIdempotencyRecord(idempotencyKey,
-                IdempotencySupport.fingerprint(request), response,
-                "/api/tables/" + response.id());
-        return new TableCreation(response);
+        idempotency.save(idempotencyKey, fingerprint,
+                new TableSnapshot(response.id(), response.label(),
+                        response.seats(), response.area()),
+                tables);
+        return response;
     }
 
     @Transactional
@@ -79,6 +81,8 @@ public class TableService {
         return new TableResponse(t.getId(), t.getLabel(), t.getSeats(), t.getArea());
     }
 
-    public record TableCreation(TableResponse response) {
+    private static TableResponse toResponse(TableSnapshot snapshot) {
+        return new TableResponse(snapshot.id(), snapshot.label(), snapshot.seats(), snapshot.area());
     }
+
 }

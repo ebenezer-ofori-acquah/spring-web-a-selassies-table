@@ -68,10 +68,10 @@ public class TableController {
                     schema = @Schema(type = "string", maxLength = 255))
             @RequestHeader(value = "Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody TableRequest request) {
-        TableService.TableCreation created = service.create(request, idempotencyKey);
+        TableResponse created = service.create(request, idempotencyKey);
         URI location = ServletUriComponentsBuilder.fromCurrentRequest()
-                .path("/{id}").buildAndExpand(created.response().id()).toUri();
-        return ResponseEntity.created(location).body(created.response());
+                .path("/{id}").buildAndExpand(created.id()).toUri();
+        return ResponseEntity.created(location).body(created);
     }
 
     @PutMapping("/{id}")

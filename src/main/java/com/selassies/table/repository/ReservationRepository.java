@@ -1,33 +1,30 @@
 package com.selassies.table.repository;
 
-import com.selassies.table.dto.ReservationResponse;
 import com.selassies.table.exception.NotFoundException;
 import com.selassies.table.model.Reservation;
+import com.selassies.table.model.ReservationSnapshot;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
-import org.springframework.transaction.annotation.Transactional;
-
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Optional;
 
 @Repository
-public class ReservationRepository {
+public class ReservationRepository implements IdempotencyStore<ReservationSnapshot> {
 
-    private static final RowMapper<IdempotencyRecord> IDEMPOTENCY_ROW_MAPPER = (rs, rowNum) ->
-            new IdempotencyRecord(
+    private static final RowMapper<StoredResult<ReservationSnapshot>> IDEMPOTENCY_ROW_MAPPER = (rs, rowNum) ->
+            new StoredResult<>(
                     rs.getString("request_fingerprint"),
-                    new ReservationResponse(
-                            rs.getLong("response_id"),
+                    new ReservationSnapshot(
+                            rs.getLong("reservation_id"),
                             rs.getLong("response_table_id"),
                             rs.getDate("response_date").toLocalDate(),
                             rs.getTime("response_time").toLocalTime(),
                             rs.getInt("response_party_size"),
                             rs.getString("response_guest_name"),
-                            rs.getString("response_phone")),
-                    rs.getString("location"));
+                            rs.getString("response_phone")));
 
     private static final RowMapper<Reservation> RESERVATION_ROW_MAPPER = (rs, rowNum) ->
             new Reservation(
@@ -74,29 +71,27 @@ public class ReservationRepository {
                 """, RESERVATION_ROW_MAPPER, id).stream().findFirst();
     }
 
+    @Override
     public void lockIdempotencyKey(String key) {
-        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
-                statement -> statement.setString(1, key),
-                resultSet -> { });
+        IdempotencyLock.acquire(jdbc, IdempotencyLock.RESERVATION_CREATE_NAMESPACE, key);
     }
 
-    public Optional<IdempotencyRecord> findIdempotencyRecord(String key) {
+    @Override
+    public Optional<StoredResult<ReservationSnapshot>> findIdempotencyRecord(String key) {
         return jdbc.query("""
                 SELECT request_fingerprint,
-                       (response_body ->> 'id')::bigint AS response_id,
-                       (response_body ->> 'tableId')::bigint AS response_table_id,
-                       (response_body ->> 'date')::date AS response_date,
-                       (response_body ->> 'time')::time AS response_time,
-                       (response_body ->> 'partySize')::integer AS response_party_size,
-                       response_body ->> 'guestName' AS response_guest_name,
-                       response_body ->> 'phone' AS response_phone,
-                       location
+                       reservation_id,
+                       response_table_id,
+                       response_date,
+                       response_time,
+                       response_party_size,
+                       response_guest_name,
+                       response_phone
                 FROM idempotency_records
                 WHERE idempotency_key = ?
                 """, IDEMPOTENCY_ROW_MAPPER, key).stream().findFirst();
     }
 
-    @Transactional
     public Reservation save(Reservation reservation) {
         if (reservation.getId() == null) {
             Long id = jdbc.queryForObject("""
@@ -137,8 +132,7 @@ public class ReservationRepository {
         return reservation;
     }
 
-    @Transactional
-    public void deleteById(Long id) {
+    public boolean cancelById(Long id) {
         Optional<Reservation> existing = jdbc.query("""
                 SELECT id, table_id, reservation_date, reservation_time,
                        party_size, guest_name, phone
@@ -147,7 +141,7 @@ public class ReservationRepository {
                 FOR UPDATE
                 """, RESERVATION_ROW_MAPPER, id).stream().findFirst();
         if (existing.isEmpty()) {
-            return;
+            return false;
         }
 
         int cancelled = jdbc.update("""
@@ -157,31 +151,29 @@ public class ReservationRepository {
                 """, id);
         if (cancelled > 0) {
             insertHistory(existing.get(), "CANCELLED");
+            return true;
         }
+        return false;
     }
 
-    public void saveIdempotencyRecord(String key, String fingerprint,
-                                      ReservationResponse response, String location) {
+    @Override
+    public void saveIdempotencyRecord(String key, String fingerprint, ReservationSnapshot snapshot) {
         jdbc.update("""
                 INSERT INTO idempotency_records
                     (idempotency_key, request_fingerprint, reservation_id,
-                     response_status, response_body, location)
-                VALUES (?, ?, ?, 201, jsonb_build_object(
-                    'id', ?, 'tableId', ?, 'date', ?, 'time', ?, 'partySize', ?,
-                    'guestName', ?, 'phone', ?
-                ), ?)
+                     response_table_id, response_date, response_time, response_party_size,
+                     response_guest_name, response_phone)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 key,
                 fingerprint,
-                response.id(),
-                response.id(),
-                response.tableId(),
-                response.date(),
-                response.time(),
-                response.partySize(),
-                response.guestName(),
-                response.phone(),
-                location);
+                snapshot.id(),
+                snapshot.tableId(),
+                snapshot.date(),
+                snapshot.time(),
+                snapshot.partySize(),
+                snapshot.guestName(),
+                snapshot.phone());
     }
 
     private void insertHistory(Reservation reservation, String eventType) {
@@ -210,6 +202,4 @@ public class ReservationRepository {
                 reservation.getGuestName(), reservation.getPhone());
     }
 
-    public record IdempotencyRecord(String requestFingerprint, ReservationResponse response, String location) {
-    }
 }
