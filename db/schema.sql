@@ -54,6 +54,16 @@ CREATE TABLE IF NOT EXISTS idempotency_records (
     created_at          TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS table_idempotency_records (
+    idempotency_key     VARCHAR(255) PRIMARY KEY,
+    request_fingerprint CHAR(64) NOT NULL,
+    table_id            BIGINT NOT NULL REFERENCES dining_tables (id) ON DELETE RESTRICT,
+    response_status     SMALLINT NOT NULL CHECK (response_status = 201),
+    response_body       JSONB NOT NULL,
+    location            TEXT NOT NULL,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 INSERT INTO dining_tables (id, label, seats, area)
 VALUES
     (1, 'T1', 2, 'Window'),
