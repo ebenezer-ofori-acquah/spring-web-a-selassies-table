@@ -1,113 +1,54 @@
-# Retry-Safe Reservation API Design
+# Reservation API Design
 
-## Purpose
+## Resource and contract
 
-A reliable reservation flow is added to the existing API. A diner selects a table, date, time, and party size. The API creates at most one reservation for a retried request and clearly reports when a table slot is unavailable.
+A reservation assigns a party to one active table for a date and time. The existing
+CRUD routes remain; controllers exchange request/response DTOs, not entities.
 
-The API already has `POST /api/reservations`. That URI is retained and accepts an `Idempotency-Key` header. The header is optional for compatibility with existing callers; callers that need exact retry replay send a key and reuse it with the identical request body. The existing table and reservation endpoints remain available.
-
-## Resource and endpoints
-
-A reservation represents a party assigned to a table for a date and time.
-
-| Method and URI | Purpose | Successful response |
+| Method and URI | Behavior | Responses |
 | --- | --- | --- |
-| `POST /api/reservations` | A reservation is created. The request may include `Idempotency-Key` and uses the existing reservation fields: `tableId`, `date`, `time`, `partySize`, `guestName`, and `phone`. | `201 Created`, reservation body, and `Location: /api/reservations/{id}` |
-| `GET /api/reservations` | List reservations, with the existing optional date filter. | `200 OK` |
-| `GET /api/reservations/{id}` | Read a reservation. | `200 OK` |
+| `POST /api/reservations` | Create using `tableId`, `date`, `time`, `partySize`, `guestName`, and `phone`. `Idempotency-Key` is required. | `201` with body and absolute `Location`; `400` missing/invalid key or request; `404` missing/retired table; `409` occupied slot, insufficient capacity, or key/body mismatch. |
+| `GET /api/reservations[?date=YYYY-MM-DD]` | List active reservations, optionally by date. | `200`; `400` invalid date. |
+| `GET /api/reservations/{id}` | Read an active reservation. | `200`; `400` invalid ID; `404` missing/cancelled reservation. |
+| `PUT /api/reservations/{id}` | Update an active reservation. | `200`; `400` invalid input/ID; `404` missing reservation/table; `409` occupied slot or insufficient capacity. |
+| `DELETE /api/reservations/{id}` | Cancel while retaining the record and history. | `204`; `400` invalid ID; `404` missing/already-cancelled reservation. |
+| `GET /api/availability?date=…&time=…&partySize=…` | Return active tables with enough seats and no active reservation for that exact slot. This is a snapshot, not a hold. | `200` with a possibly empty array; `400` invalid query. |
+| `/api/tables` CRUD | Existing table operations remain available. Table updates that would make an active booking exceed capacity return `409`. | `200`/`201`/`204` on success; `400` invalid input/ID; `404` missing/retired table; `409` capacity conflict or idempotency-key/body mismatch. |
 
-The create response uses the reservation representation and ID already used by the API. Entities remain behind the controller boundary; request and response DTOs represent the HTTP contract.
+Error responses use the shared shape: `timestamp`, `status`, `error`, `message`,
+and `fields`. `POST /api/tables` also requires an `Idempotency-Key`.
+Create responses use absolute `Location` URIs built from the incoming request.
 
-`POST /api/tables` also accepts an optional `Idempotency-Key`. A matching key and
-body replay the original table response; reusing a key with a different body returns
-`409 Conflict`. Table and reservation keys are stored separately and are scoped to
-their respective create endpoints.
+## Retries, capacity, and concurrency
 
-## Status codes
+- **Missing, blank, or overlong key:** return `400` with a field-level error; do
+  not create a resource.
+- **Same key and same body:** return the original `201`, reservation body, and
+  `Location`; do not create another reservation. This remains true if that
+  reservation was later cancelled.
+- **Same key and different body:** return `409`; do not create or change a
+  reservation.
+- **New booking after cancellation:** use a new key. Reusing the original key
+  replays the original response, including if its reservation was later cancelled.
+- **Concurrent requests:** a transaction locks the active table row while checking
+  capacity and creating/updating a reservation. Table retirement and capacity
+  changes use the same row lock. A partial unique index on active
+  `(table_id, reservation_date, reservation_time)` remains the final slot guard.
+- A party larger than the selected table is rejected with `409`. A table cannot
+  be reduced below the size of an active reservation.
 
-| Status | Meaning |
-| --- | --- |
-| `201 Created` | A reservation was created, or a matching retry received the original successful result. The response includes the reservation body and its `Location` header. |
-| `400 Bad Request` | The header is malformed or too long, or request data is missing or invalid. The existing error shape is returned with field-level details for invalid request fields. |
-| `404 Not Found` | The requested table does not exist or has been retired. |
-| `409 Conflict` | The table is already reserved for that date and time, or an idempotency key was reused with a different request body. |
-| `500 Internal Server Error` | An unexpected server error occurred. The client retries with the same key and request body. |
+PostgreSQL commits a reservation, its history event, and any keyed idempotency
+record in one transaction. Reservation creates, updates, and cancellations append
+snapshots to `reservation_history`; cancelled rows are retained. Table and
+reservation idempotency records are stored separately and retained without expiry.
 
-## Idempotency and concurrent requests
+## Rationale and future change
 
-Clients using exact retry replay generate an `Idempotency-Key` for one booking attempt and reuse that key and the identical request body for every retry. The server stores the key, a representation of the request body, and the result associated with the attempt.
-
-- **Same key and same body:** The original successful status, reservation body, and `Location` are returned. No second reservation is created.
-- **Same key and different body:** `409 Conflict` is returned. No reservation is created or changed.
-- **Different keys for the same table and slot:** At most one request creates the reservation. Other requests for that occupied slot receive `409 Conflict`.
-- **Concurrent requests with the same key and body:** They resolve to one reservation and return that reservation's result.
-- **Retry after an uncertain outcome:** The client sends the same key and body. If the original request committed, replay its result; if it did not commit, process the request. Never create a second reservation for that attempt.
-- **No key:** Preserve compatibility with callers that omit the header. The active-slot uniqueness constraint prevents a duplicate; after a committed create, a retry without a key receives `409 Conflict` rather than the original success response.
-
-Reservation creation, its history event, and its idempotency result are committed atomically with slot-conflict enforcement. The key is retained durably for as long as retries of that attempt are expected to be recognized. The brief does not define a key expiry period, so no expiry period is set.
-
-## PostgreSQL data model
-
-PostgreSQL is used as the durable store for the service. The model below supports the existing table and reservation operations, idempotent creation, slot conflict detection, and retained reservation history.
-
-- **`dining_tables`**: `id` primary key, `label`, `seats`, `area`, and nullable `retired_at`. Table rows are retained when removed from service so historical reservations keep their table reference and table details. Retired tables are excluded from normal table reads, and new reservations for them are rejected as not found.
-- **`reservations`**: `id` primary key, `table_id` foreign key to `dining_tables`, `reservation_date`, `reservation_time`, `party_size`, `guest_name`, `phone`, and nullable `cancelled_at`. Uniqueness is enforced for active reservations on `(table_id, reservation_date, reservation_time)` with a partial unique index where `cancelled_at IS NULL`. Updates satisfy the same constraint. A uniqueness conflict maps to `409 Conflict`.
-- **`reservation_history`**: append-only record for each reservation creation, update, and cancellation. Each record includes reservation ID, event type, event time, and a snapshot of the reservation fields so a disputed booking can be reconstructed after later changes.
-- **`idempotency_records`**: `idempotency_key` primary key, request fingerprint, reservation ID foreign key, stored response body and `Location`, and creation time. A matching key and fingerprint returns the stored successful result; a matching key with a different fingerprint maps to `409 Conflict`.
-
-```mermaid
-erDiagram
-    DINING_TABLES {
-        bigint id PK
-        varchar label
-        int seats
-        varchar area
-        timestamp retired_at
-    }
-    RESERVATIONS {
-        bigint id PK
-        bigint table_id FK
-        date reservation_date
-        time reservation_time
-        int party_size
-        varchar guest_name
-        varchar phone
-        timestamp cancelled_at
-    }
-    RESERVATION_HISTORY {
-        bigint id PK
-        bigint reservation_id FK
-        varchar event_type
-        timestamp event_time
-        jsonb reservation_snapshot
-    }
-    IDEMPOTENCY_RECORDS {
-        varchar idempotency_key PK
-        varchar request_fingerprint
-        bigint reservation_id FK
-        int response_status
-        jsonb response_body
-        varchar location
-        timestamp created_at
-    }
-
-    DINING_TABLES ||--o{ RESERVATIONS : has
-    RESERVATIONS ||--o{ RESERVATION_HISTORY : records
-    RESERVATIONS ||--o| IDEMPOTENCY_RECORDS : created_by
-```
-
-The relationships above are enforced with foreign keys. `idempotency_records.idempotency_key` is a unique primary key, and a partial unique index is defined on active reservations for `(table_id, reservation_date, reservation_time)`. The latter allows a cancelled reservation's slot to be booked again while retaining the cancelled row and its history.
-
-The slot constraint covers an exact table, date, and time match. The brief does not define reservation duration or overlapping time ranges, so interval-overlap checks are outside this design.
-
-## Persistence and reservation history
-
-The repositories now use PostgreSQL through JDBC rather than in-memory maps. This provides durable records, foreign keys, transactions, and database-enforced slot uniqueness across application instances. Keeping reservations, history, and idempotency records in one database lets a transaction commit the booking and its retry result together.
-
-In PostgreSQL, reservation creation, its history event, and its idempotency record are committed in one transaction. Database uniqueness constraints provide the final protection against concurrent requests, including requests handled by different application instances. Updates and cancellations append history in the same transaction. The existing reservation delete operation sets `cancelled_at` and appends a cancellation event; normal reads and lists continue to treat the reservation as deleted while retaining its history. Retiring a table retains its row for historical references.
-
-## Rationale and future waitlist
-
-The idempotency key identifies one client booking attempt, so retries after a timeout can return the original result instead of creating duplicates. PostgreSQL transactions and database-enforced uniqueness keep the reservation, history event, idempotency result, and slot decision consistent when requests overlap or the application restarts. PostgreSQL is the best fit for this use case because one durable relational store can enforce the required relationships and uniqueness while committing the booking outcome atomically. `409 Conflict` tells clients the requested slot is occupied or the key was reused inconsistently; `400`, `404`, and `201` distinguish invalid input, a missing table, and a successful create.
-
-The reservation remains the core resource, and availability is decided for a table and time slot. A future waitlist can queue requests for unavailable slots and offer them if a slot opens, using the same reservation and slot concepts without changing this create contract.
+Required keys give every create attempt an identity, enabling exact replay without
+mistaking a new booking after cancellation for a retry. `409` represents a valid
+request that conflicts with current table/slot state, `400` invalid input or a
+missing key, `404` missing resources, and `201` successful creation.
+The availability route is the functional improvement: clients can avoid predictable
+conflicts, while the reservation create route remains authoritative. A future
+waitlist can be added as a separate resource that uses the same slot and
+reservation model without changing the create contract.

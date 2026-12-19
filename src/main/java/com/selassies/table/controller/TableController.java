@@ -42,6 +42,8 @@ public class TableController {
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Dining table returned",
                     content = @Content(schema = @Schema(implementation = TableResponse.class))),
+            @ApiResponse(responseCode = "400", description = "Invalid table ID",
+                    content = @Content(schema = @Schema(implementation = GlobalExceptionHandler.ApiError.class))),
             @ApiResponse(responseCode = "404", description = "Table not found",
                     content = @Content(schema = @Schema(implementation = GlobalExceptionHandler.ApiError.class)))
     })
@@ -54,16 +56,17 @@ public class TableController {
                     headers = @Header(name = "Location", description = "URI of the created table",
                             schema = @Schema(type = "string")),
                     content = @Content(schema = @Schema(implementation = TableResponse.class))),
-            @ApiResponse(responseCode = "400", description = "Invalid request",
+            @ApiResponse(responseCode = "400", description = "Missing or invalid Idempotency-Key or invalid request",
                     content = @Content(schema = @Schema(implementation = GlobalExceptionHandler.ApiError.class))),
             @ApiResponse(responseCode = "409", description = "Idempotency key reused with a different request",
                     content = @Content(schema = @Schema(implementation = GlobalExceptionHandler.ApiError.class)))
     })
     public ResponseEntity<TableResponse> create(
             @Parameter(name = "Idempotency-Key", in = ParameterIn.HEADER,
-                    description = "Reuse the same key and request body to replay a successful table creation",
+                    description = "Required. Reuse the same key and request body to replay a successful table creation",
+                    required = true,
                     schema = @Schema(type = "string", maxLength = 255))
-            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(value = "Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody TableRequest request) {
         TableService.TableCreation created = service.create(request, idempotencyKey);
         URI location = ServletUriComponentsBuilder.fromCurrentRequest()
@@ -79,6 +82,8 @@ public class TableController {
             @ApiResponse(responseCode = "400", description = "Invalid request",
                     content = @Content(schema = @Schema(implementation = GlobalExceptionHandler.ApiError.class))),
             @ApiResponse(responseCode = "404", description = "Table not found",
+                    content = @Content(schema = @Schema(implementation = GlobalExceptionHandler.ApiError.class))),
+            @ApiResponse(responseCode = "409", description = "Capacity reduction conflicts with an active reservation",
                     content = @Content(schema = @Schema(implementation = GlobalExceptionHandler.ApiError.class)))
     })
     public TableResponse update(@PathVariable Long id, @Valid @RequestBody TableRequest request) {
@@ -89,6 +94,8 @@ public class TableController {
     @Operation(summary = "Retire a dining table")
     @ApiResponses({
             @ApiResponse(responseCode = "204", description = "Dining table retired"),
+            @ApiResponse(responseCode = "400", description = "Invalid table ID",
+                    content = @Content(schema = @Schema(implementation = GlobalExceptionHandler.ApiError.class))),
             @ApiResponse(responseCode = "404", description = "Table not found",
                     content = @Content(schema = @Schema(implementation = GlobalExceptionHandler.ApiError.class)))
     })
