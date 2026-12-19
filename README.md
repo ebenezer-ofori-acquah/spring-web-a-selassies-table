@@ -50,18 +50,18 @@ The API description is at `http://localhost:8080/swagger-ui.html`.
 The booking app depends on these endpoints, and the existing tests describe how they
 behave today
 
-Both `POST /api/tables` and `POST /api/reservations` accept an optional
+Both `POST /api/tables` and `POST /api/reservations` require an
 `Idempotency-Key` header. Clients should create a new key for each create attempt
 and reuse it with the same request body when retrying. A matching retry returns the
 original `201` response; reusing a key with a different body returns `409 Conflict`.
-Without a key, requests retain the legacy behavior and do not receive exact response
-replay.
+Without a key, a create request returns `400 Bad Request`.
 
 ## Test coverage
 
 The integration tests cover the existing CRUD behavior, validation and not-found
-responses, occupied reservation slots, keyed replay, and key reuse with a different
-request body for both create endpoints. They require PostgreSQL with `db/schema.sql`
-applied. They do not exercise simultaneous concurrent requests, process crashes, or
-network loss.
+responses, capacity conflicts, reservation history, occupied reservation slots,
+keyed replay, and key reuse with a different request body for both create endpoints.
+They also cover concurrent retries with the same key and a reservation racing with
+table retirement. They require PostgreSQL with `db/schema.sql` applied. They do not
+simulate process crashes or network loss.
 

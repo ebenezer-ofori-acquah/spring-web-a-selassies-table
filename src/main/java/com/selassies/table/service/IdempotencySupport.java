@@ -17,7 +17,7 @@ final class IdempotencySupport {
     }
 
     static void validateKey(String key) {
-        if (key.isBlank() || key.length() > 255) {
+        if (key == null || key.isBlank() || key.length() > 255) {
             throw new InvalidRequestException("Invalid Idempotency-Key",
                     Map.of("Idempotency-Key", "Must contain 1 to 255 characters"));
         }

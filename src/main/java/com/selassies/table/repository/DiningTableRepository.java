@@ -1,13 +1,14 @@
 package com.selassies.table.repository;
 
+import com.selassies.table.dto.TableResponse;
 import com.selassies.table.exception.NotFoundException;
-import com.selassies.table.dto.TableResponse;
 import com.selassies.table.model.DiningTable;
-import com.selassies.table.dto.TableResponse;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -46,6 +47,24 @@ public class DiningTableRepository {
                 """, TABLE_ROW_MAPPER);
     }
 
+    public List<DiningTable> findAvailable(LocalDate date, LocalTime time, int partySize) {
+        return jdbc.query("""
+                SELECT t.id, t.label, t.seats, t.area
+                FROM dining_tables AS t
+                WHERE t.retired_at IS NULL
+                  AND t.seats >= ?
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM reservations AS r
+                      WHERE r.table_id = t.id
+                        AND r.reservation_date = ?
+                        AND r.reservation_time = ?
+                        AND r.cancelled_at IS NULL
+                  )
+                ORDER BY t.id
+                """, TABLE_ROW_MAPPER, partySize, date, time);
+    }
+
     public Optional<DiningTable> findById(Long id) {
         return jdbc.query("""
                 SELECT id, label, seats, area
@@ -54,12 +73,25 @@ public class DiningTableRepository {
                 """, TABLE_ROW_MAPPER, id).stream().findFirst();
     }
 
-    public boolean existsById(Long id) {
+    public Optional<DiningTable> findActiveByIdForUpdate(Long id) {
+        return jdbc.query("""
+                SELECT id, label, seats, area
+                FROM dining_tables
+                WHERE id = ? AND retired_at IS NULL
+                FOR UPDATE
+                """, TABLE_ROW_MAPPER, id).stream().findFirst();
+    }
+
+    public boolean hasActiveReservationExceedingCapacity(Long tableId, int seats) {
         Boolean exists = jdbc.queryForObject("""
                 SELECT EXISTS (
-                    SELECT 1 FROM dining_tables WHERE id = ? AND retired_at IS NULL
+                    SELECT 1
+                    FROM reservations
+                    WHERE table_id = ?
+                      AND cancelled_at IS NULL
+                      AND party_size > ?
                 )
-                """, Boolean.class, id);
+                """, Boolean.class, tableId, seats);
         return Boolean.TRUE.equals(exists);
     }
 

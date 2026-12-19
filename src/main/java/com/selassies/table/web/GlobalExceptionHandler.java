@@ -1,12 +1,13 @@
 package com.selassies.table.web;
 
-import com.selassies.table.exception.NotFoundException;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.selassies.table.exception.ConflictException;
 import com.selassies.table.exception.InvalidRequestException;
-import com.fasterxml.jackson.databind.JsonMappingException;
+import com.selassies.table.exception.NotFoundException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -60,6 +61,12 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiError> typeMismatch(MethodArgumentTypeMismatchException ex) {
         return build(HttpStatus.BAD_REQUEST, "Invalid request",
                 Map.of(ex.getName(), "Invalid value"));
+    }
+
+    @ExceptionHandler(MissingRequestHeaderException.class)
+    public ResponseEntity<ApiError> missingHeader(MissingRequestHeaderException ex) {
+        return build(HttpStatus.BAD_REQUEST, "Invalid request",
+                Map.of(ex.getHeaderName(), "Required header is missing"));
     }
 
     private ResponseEntity<ApiError> build(HttpStatus status, String message, Map<String, String> fields) {

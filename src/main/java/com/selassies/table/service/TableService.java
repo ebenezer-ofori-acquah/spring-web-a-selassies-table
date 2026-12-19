@@ -9,6 +9,8 @@ import com.selassies.table.repository.DiningTableRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.List;
 
 @Service
@@ -22,45 +24,55 @@ public class TableService {
 
     public List<TableResponse> list() { return tables.findAll().stream().map(TableService::toResponse).toList(); }
 
+    public List<TableResponse> available(LocalDate date, LocalTime time, int partySize) {
+        return tables.findAvailable(date, time, partySize).stream().map(TableService::toResponse).toList();
+    }
+
     public TableResponse get(Long id) { return toResponse(find(id)); }
 
     @Transactional
     public TableCreation create(TableRequest request, String idempotencyKey) {
-        if (idempotencyKey != null) {
-            IdempotencySupport.validateKey(idempotencyKey);
-            tables.lockIdempotencyKey(idempotencyKey);
-            var previous = tables.findIdempotencyRecord(idempotencyKey);
-            if (previous.isPresent()) {
-                String fingerprint = IdempotencySupport.fingerprint(request);
-                if (!previous.get().requestFingerprint().equals(fingerprint)) {
-                    throw new ConflictException("Idempotency-Key was already used with a different request");
-                }
-                return new TableCreation(previous.get().response());
+        IdempotencySupport.validateKey(idempotencyKey);
+        tables.lockIdempotencyKey(idempotencyKey);
+        var previous = tables.findIdempotencyRecord(idempotencyKey);
+        if (previous.isPresent()) {
+            String fingerprint = IdempotencySupport.fingerprint(request);
+            if (!previous.get().requestFingerprint().equals(fingerprint)) {
+                throw new ConflictException("Idempotency-Key was already used with a different request");
             }
+            return new TableCreation(previous.get().response());
         }
 
         TableResponse response = toResponse(
                 tables.save(new DiningTable(null, request.label(), request.seats(), request.area())));
-        if (idempotencyKey != null) {
-            tables.saveIdempotencyRecord(idempotencyKey,
-                    IdempotencySupport.fingerprint(request), response,
-                    "/api/tables/" + response.id());
-        }
+        tables.saveIdempotencyRecord(idempotencyKey,
+                IdempotencySupport.fingerprint(request), response,
+                "/api/tables/" + response.id());
         return new TableCreation(response);
     }
 
+    @Transactional
     public TableResponse update(Long id, TableRequest request) {
-        find(id);
+        findActiveForUpdate(id);
+        if (tables.hasActiveReservationExceedingCapacity(id, request.seats())) {
+            throw new ConflictException("Table capacity cannot be reduced below an active reservation's party size");
+        }
         return toResponse(tables.save(new DiningTable(id, request.label(), request.seats(), request.area())));
     }
 
+    @Transactional
     public void delete(Long id) {
-        find(id);
+        findActiveForUpdate(id);
         tables.deleteById(id);
     }
 
     private DiningTable find(Long id) {
         return tables.findById(id).orElseThrow(() -> new NotFoundException("Table " + id + " not found"));
+    }
+
+    private DiningTable findActiveForUpdate(Long id) {
+        return tables.findActiveByIdForUpdate(id)
+                .orElseThrow(() -> new NotFoundException("Table " + id + " not found"));
     }
 
     static TableResponse toResponse(DiningTable t) {
