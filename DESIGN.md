@@ -4,7 +4,7 @@
 
 A reliable reservation flow is added to the existing API. A diner selects a table, date, time, and party size. The API creates at most one reservation for a retried request and clearly reports when a table slot is unavailable.
 
-The API already has `POST /api/reservations`. That URI is retained and a required `Idempotency-Key` header is added. Existing callers that create reservations send the header under this contract. The existing table and reservation read endpoints remain available.
+The API already has `POST /api/reservations`. That URI is retained and accepts an `Idempotency-Key` header. The header is optional for compatibility with existing callers; callers that need exact retry replay send a key and reuse it with the identical request body. The existing table and reservation endpoints remain available.
 
 ## Resource and endpoints
 
@@ -12,31 +12,37 @@ A reservation represents a party assigned to a table for a date and time.
 
 | Method and URI | Purpose | Successful response |
 | --- | --- | --- |
-| `POST /api/reservations` | A reservation is created. The request includes `Idempotency-Key` and the existing reservation fields: `tableId`, `date`, `time`, `partySize`, `guestName`, and `phone`. | `201 Created`, reservation body, and `Location: /api/reservations/{id}` |
+| `POST /api/reservations` | A reservation is created. The request may include `Idempotency-Key` and uses the existing reservation fields: `tableId`, `date`, `time`, `partySize`, `guestName`, and `phone`. | `201 Created`, reservation body, and `Location: /api/reservations/{id}` |
 | `GET /api/reservations` | List reservations, with the existing optional date filter. | `200 OK` |
 | `GET /api/reservations/{id}` | Read a reservation. | `200 OK` |
 
 The create response uses the reservation representation and ID already used by the API. Entities remain behind the controller boundary; request and response DTOs represent the HTTP contract.
+
+`POST /api/tables` also accepts an optional `Idempotency-Key`. A matching key and
+body replay the original table response; reusing a key with a different body returns
+`409 Conflict`. Table and reservation keys are stored separately and are scoped to
+their respective create endpoints.
 
 ## Status codes
 
 | Status | Meaning |
 | --- | --- |
 | `201 Created` | A reservation was created, or a matching retry received the original successful result. The response includes the reservation body and its `Location` header. |
-| `400 Bad Request` | The header or request data is missing or invalid. The existing error shape is returned with field-level details for invalid request fields. |
+| `400 Bad Request` | The header is malformed or too long, or request data is missing or invalid. The existing error shape is returned with field-level details for invalid request fields. |
 | `404 Not Found` | The requested table does not exist or has been retired. |
 | `409 Conflict` | The table is already reserved for that date and time, or an idempotency key was reused with a different request body. |
 | `500 Internal Server Error` | An unexpected server error occurred. The client retries with the same key and request body. |
 
 ## Idempotency and concurrent requests
 
-The client generates an `Idempotency-Key` for one booking attempt and reuses that key and the identical request body for every retry. The server stores the key, a representation of the request body, and the result associated with the attempt.
+Clients using exact retry replay generate an `Idempotency-Key` for one booking attempt and reuse that key and the identical request body for every retry. The server stores the key, a representation of the request body, and the result associated with the attempt.
 
 - **Same key and same body:** The original successful status, reservation body, and `Location` are returned. No second reservation is created.
 - **Same key and different body:** `409 Conflict` is returned. No reservation is created or changed.
 - **Different keys for the same table and slot:** At most one request creates the reservation. Other requests for that occupied slot receive `409 Conflict`.
 - **Concurrent requests with the same key and body:** They resolve to one reservation and return that reservation's result.
 - **Retry after an uncertain outcome:** The client sends the same key and body. If the original request committed, replay its result; if it did not commit, process the request. Never create a second reservation for that attempt.
+- **No key:** Preserve compatibility with callers that omit the header. The active-slot uniqueness constraint prevents a duplicate; after a committed create, a retry without a key receives `409 Conflict` rather than the original success response.
 
 Reservation creation, its history event, and its idempotency result are committed atomically with slot-conflict enforcement. The key is retained durably for as long as retries of that attempt are expected to be recognized. The brief does not define a key expiry period, so no expiry period is set.
 
@@ -96,7 +102,7 @@ The slot constraint covers an exact table, date, and time match. The brief does 
 
 ## Persistence and reservation history
 
-The current repositories use in-memory maps. They cannot provide durable records, survive application restarts, or coordinate atomic slot enforcement across application instances. PostgreSQL is the recommended option because this service needs durable related records, foreign keys, transactions, and database-enforced uniqueness under concurrent requests. Keeping reservations and idempotency records in one database lets a transaction commit the booking and its retry result together.
+The repositories now use PostgreSQL through JDBC rather than in-memory maps. This provides durable records, foreign keys, transactions, and database-enforced slot uniqueness across application instances. Keeping reservations, history, and idempotency records in one database lets a transaction commit the booking and its retry result together.
 
 In PostgreSQL, reservation creation, its history event, and its idempotency record are committed in one transaction. Database uniqueness constraints provide the final protection against concurrent requests, including requests handled by different application instances. Updates and cancellations append history in the same transaction. The existing reservation delete operation sets `cancelled_at` and appends a cancellation event; normal reads and lists continue to treat the reservation as deleted while retaining its history. Retiring a table retains its row for historical references.
 

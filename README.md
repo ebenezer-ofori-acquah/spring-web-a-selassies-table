@@ -1,14 +1,14 @@
 # Selassie's Table: Reservations API
 
-Starter repository for the **Spring Web Fundamentals** applied lab. Read the lab
-brief alongside this repository; it explains the business, what you must deliver,
-and how your work is assessed.
+Applied lab project for **Spring Web Fundamentals**. It extends Selassie's Table's
+layered Spring Boot API for dining tables and reservations with reliable reservation
+creation that handles retries and occupied time slots.
 
 ## What this is
 
-The working, layered Spring Boot API (Spring Boot 4.1, JDK 21) that Selassie's Table's
-booking app uses today: controller, service and repository layers, request and response
-DTOs with validation, and a global error handler. It stores data in memory.
+The project starts with the layered API used by Selassie's Table's booking app. The
+lab focuses on building reservation reliability while keeping the existing table and
+reservation operations available.
 
 ## Running it
 
@@ -49,4 +49,11 @@ The API description is at `http://localhost:8080/swagger-ui.html`.
 
 The booking app depends on these endpoints, and the existing tests describe how they
 behave today
+
+Both `POST /api/tables` and `POST /api/reservations` accept an optional
+`Idempotency-Key` header. Clients should create a new key for each create attempt
+and reuse it with the same request body when retrying. A matching retry returns the
+original `201` response; reusing a key with a different body returns `409 Conflict`.
+Without a key, requests retain the legacy behavior and do not receive exact response
+replay.
 

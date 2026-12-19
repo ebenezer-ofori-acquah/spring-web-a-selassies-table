@@ -1,7 +1,11 @@
 package com.selassies.table.dto;
 
-import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 
-public record TableRequest(@NotBlank String label, @Min(1) int seats, @NotBlank String area) {
+public record TableRequest(
+        @NotBlank @Size(max = 100) String label,
+        @Positive int seats,
+        @NotBlank @Size(max = 100) String area) {
 }
