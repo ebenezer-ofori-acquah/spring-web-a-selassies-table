@@ -57,3 +57,11 @@ original `201` response; reusing a key with a different body returns `409 Confli
 Without a key, requests retain the legacy behavior and do not receive exact response
 replay.
 
+## Test coverage
+
+The integration tests cover the existing CRUD behavior, validation and not-found
+responses, occupied reservation slots, keyed replay, and key reuse with a different
+request body for both create endpoints. They require PostgreSQL with `db/schema.sql`
+applied. They do not exercise simultaneous concurrent requests, process crashes, or
+network loss.
+
